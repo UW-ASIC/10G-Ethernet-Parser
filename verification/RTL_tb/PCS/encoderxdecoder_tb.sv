@@ -85,18 +85,287 @@ module encoderxdecoder_tb;
         rst_n = 1;
     endtask
 
-    // helper: drive one XGMII beat into the encoder
-    task automatic drive_beat(input xgmii_beat_t beat);
-        enc_i_valid     = 1;
+    task automatic drive_and_check(
+        input xgmii_beat_t beat,
+        input string label
+    );
+        @(negedge clk);
+
+        enc_i_valid     = 1'b1;
         enc_i_data      = beat.data;
         enc_i_ctrl      = beat.ctrl;
         enc_i_keep      = beat.keep;
         enc_i_start     = beat.start;
         enc_i_idle      = beat.idle;
         enc_i_terminate = beat.terminate;
-        enc_i_error     = 0;
-        @(posedge clk);
+        enc_i_error     = 1'b0;
+
+        #1;
+
+        if ((enc_o_valid === 1'b1) &&
+            (dec_o_valid === 1'b1) &&
+            (dec_o_data === beat.data) &&
+            (dec_o_ctrl === beat.ctrl) &&
+            (dec_o_keep === beat.keep) &&
+            (dec_o_start === beat.start) &&
+            (dec_o_idle === beat.idle) &&
+            (dec_o_terminate === beat.terminate) &&
+            (dec_o_error === 1'b0)) begin
+            pass_count++;
+            $display("  PASS: %s", label);
+        end
+        else begin
+            fail_count++;
+            $display("  FAIL: %s", label);
+            $display("        expected data      = %h", beat.data);
+            $display("        actual data        = %h", dec_o_data);
+            $display("        expected ctrl      = %h", beat.ctrl);
+            $display("        actual ctrl        = %h", dec_o_ctrl);
+            $display("        expected keep      = %h", beat.keep);
+            $display("        actual keep        = %h", dec_o_keep);
+            $display("        expected start     = %b", beat.start);
+            $display("        actual start       = %b", dec_o_start);
+            $display("        expected idle      = %b", beat.idle);
+            $display("        actual idle        = %b", dec_o_idle);
+            $display("        expected terminate = %b",
+                     beat.terminate);
+            $display("        actual terminate   = %b",
+                     dec_o_terminate);
+            $display("        decoder error      = %b", dec_o_error);
+            $display("        encoded block      = %h", enc_o_data);
+        end
     endtask
+
+    task automatic stop_driving();
+        @(negedge clk);
+
+        enc_i_valid     = 1'b0;
+        enc_i_data      = '0;
+        enc_i_ctrl      = '0;
+        enc_i_keep      = '0;
+        enc_i_start     = 1'b0;
+        enc_i_idle      = 1'b0;
+        enc_i_terminate = 1'b0;
+        enc_i_error     = 1'b0;
+    endtask
+
+    task automatic run_frame(
+        input int frame_length,
+        input logic [7:0] seed,
+        input string label
+    );
+        payload_t payload;
+        xgmii_beat_t beats [0:255];
+        int beat_count;
+
+        payload.len = frame_length;
+
+        for (int index = 0; index < payload.len; index++)
+            payload.bytes[index] = seed + index;
+
+        beat_count = build_xgmii_beats(payload, beats);
+
+        for (int beat_index = 0;
+             beat_index < beat_count;
+             beat_index++) begin
+            drive_and_check(
+                beats[beat_index],
+                $sformatf(
+                    "%s, beat %0d",
+                    label,
+                    beat_index
+                )
+            );
+        end
+    endtask
+
+    task automatic test_idle_round_trip();
+        xgmii_beat_t beat;
+
+        $display("\nTEST: Ten Idle beats");
+
+        beat = idle_beat();
+
+        for (int index = 0; index < 10; index++) begin
+            drive_and_check(
+                beat,
+                $sformatf("Idle beat %0d", index)
+            );
+        end
+
+        stop_driving();
+    endtask
+
+    task automatic test_single_frame();
+        $display("\nTEST: Single frame round trip");
+
+        run_frame(
+            37,
+            8'h20,
+            "Single frame"
+        );
+
+        stop_driving();
+    endtask
+
+    task automatic test_all_terminate_positions();
+        payload_t payload;
+        xgmii_beat_t beats [0:255];
+        logic [7:0] expected_keep;
+        int beat_count;
+
+        $display("\nTEST: All Terminate positions");
+
+        for (int position = 0; position < 8; position++) begin
+            payload.len = 7 + position;
+
+            for (int index = 0;
+                 index < payload.len;
+                 index++) begin
+                payload.bytes[index] =
+                    8'h30 + position + index;
+            end
+
+            beat_count = build_xgmii_beats(payload, beats);
+            expected_keep =
+                (8'h01 << position) - 1'b1;
+
+            if ((beat_count <= 0) ||
+                (beats[beat_count-1].terminate !== 1'b1) ||
+                (beats[beat_count-1].keep !== expected_keep)) begin
+                fail_count++;
+                $display(
+                    "  FAIL: Could not generate TERM_%0d frame",
+                    position
+                );
+            end
+            else begin
+                for (int beat_index = 0;
+                     beat_index < beat_count;
+                     beat_index++) begin
+                    drive_and_check(
+                        beats[beat_index],
+                        $sformatf(
+                            "TERM_%0d frame, beat %0d",
+                            position,
+                            beat_index
+                        )
+                    );
+                end
+            end
+
+            stop_driving();
+        end
+    endtask
+
+    task automatic test_back_to_back_frames();
+        $display("\nTEST: Back-to-back frames");
+
+        run_frame(
+            19,
+            8'h10,
+            "Back-to-back frame 1"
+        );
+
+        run_frame(
+            26,
+            8'h80,
+            "Back-to-back frame 2"
+        );
+
+        stop_driving();
+    endtask
+
+    task automatic test_interleaved_traffic();
+        xgmii_beat_t idle;
+
+        $display("\nTEST: Interleaved Idles and frames");
+
+        idle = idle_beat();
+
+        run_frame(
+            12,
+            8'h10,
+            "Interleaved frame 1"
+        );
+
+        for (int index = 0; index < 5; index++) begin
+            drive_and_check(
+                idle,
+                $sformatf("Five-Idle gap, beat %0d", index)
+            );
+        end
+
+        run_frame(
+            18,
+            8'h50,
+            "Interleaved frame 2"
+        );
+
+        drive_and_check(
+            idle,
+            "One-Idle gap"
+        );
+
+        run_frame(
+            30,
+            8'h90,
+            "Interleaved frame 3"
+        );
+
+        for (int index = 0; index < 20; index++) begin
+            drive_and_check(
+                idle,
+                $sformatf("Twenty-Idle gap, beat %0d", index)
+            );
+        end
+
+        stop_driving();
+    endtask
+
+    task automatic test_error_injection();
+        $display("\nTEST: Error injection");
+
+        @(negedge clk);
+
+        enc_i_valid     = 1'b1;
+        enc_i_data      = {8{XGMII_ERROR}};
+        enc_i_ctrl      = 8'hFF;
+        enc_i_keep      = 8'hFF;
+        enc_i_start     = 1'b0;
+        enc_i_idle      = 1'b0;
+        enc_i_terminate = 1'b0;
+        enc_i_error     = 1'b1;
+
+        #1;
+
+        if ((enc_o_valid === 1'b1) &&
+            (dec_o_valid === 1'b1) &&
+            (dec_o_data === {8{XGMII_ERROR}}) &&
+            (dec_o_ctrl === 8'hFF) &&
+            (dec_o_keep === 8'hFF) &&
+            (dec_o_start === 1'b0) &&
+            (dec_o_idle === 1'b0) &&
+            (dec_o_terminate === 1'b0) &&
+            (dec_o_error === 1'b1)) begin
+            pass_count++;
+            $display(
+                "  PASS: Error propagated through encoder and decoder"
+            );
+        end
+        else begin
+            fail_count++;
+            $display("  FAIL: Error injection");
+            $display("        decoder data  = %h", dec_o_data);
+            $display("        decoder ctrl  = %h", dec_o_ctrl);
+            $display("        decoder keep  = %h", dec_o_keep);
+            $display("        decoder error = %b", dec_o_error);
+            $display("        encoded block = %h", enc_o_data);
+        end
+
+        stop_driving();
+    endtask
+
 
     // --------------------------------------------------------------------------
     // the core invariant: XGMII beats fed into the encoder should come out
@@ -155,6 +424,15 @@ module encoderxdecoder_tb;
         fail_count = 0;
 
         do_reset();
+
+        test_idle_round_trip();
+        test_single_frame();
+        test_all_terminate_positions();
+        test_back_to_back_frames();
+        test_interleaved_traffic();
+        test_error_injection();
+
+        // all encoder-decoder integration tests complete
 
         // implement tests here
 
