@@ -56,6 +56,365 @@ module encoder_iso_tb;
         rst_n = 1;
     endtask
 
+    task automatic test_idle_encoding();
+        xgmii_beat_t beat;
+        logic [BLOCK_W-1:0] expected;
+
+        $display("\nTEST: Idle encoding");
+
+        beat     = idle_beat();
+        expected = idle_block();
+
+        @(negedge clk);
+
+        i_data      = beat.data;
+        i_ctrl      = beat.ctrl;
+        i_keep      = beat.keep;
+        i_start     = beat.start;
+        i_idle      = beat.idle;
+        i_terminate = beat.terminate;
+        i_error     = 1'b0;
+        i_valid     = 1'b1;
+
+        #1;
+
+        if ((o_valid === 1'b1) && (o_data === expected)) begin
+            pass_count++;
+            $display("  PASS: Idle beat encoded correctly");
+        end
+        else begin
+            fail_count++;
+            $display("  FAIL: Idle encoding");
+            $display("        expected o_valid = 1, actual = %b", o_valid);
+            $display("        expected o_data  = %h", expected);
+            $display("        actual o_data    = %h", o_data);
+        end
+
+        @(negedge clk);
+        i_valid = 1'b0;
+        i_idle  = 1'b0;
+    endtask 
+
+    task automatic test_start_encoding();
+        payload_t payload;
+        xgmii_beat_t beats [0:255];
+        logic [BLOCK_W-1:0] expected;
+        int beat_count;
+
+        $display("\nTEST: Start encoding");
+
+        payload.len = 7;
+        for (int index = 0; index < payload.len; index++)
+            payload.bytes[index] = 8'hA0 + index;
+
+        beat_count = build_xgmii_beats(payload, beats);
+
+        expected = '0;
+        expected[1:0]   = SYNC_CTRL;
+        expected[9:2]   = BT_START;
+        expected[65:10] = beats[0].data[63:8];
+
+        @(negedge clk);
+
+        i_data      = beats[0].data;
+        i_ctrl      = beats[0].ctrl;
+        i_keep      = beats[0].keep;
+        i_start     = beats[0].start;
+        i_idle      = beats[0].idle;
+        i_terminate = beats[0].terminate;
+        i_error     = 1'b0;
+        i_valid     = 1'b1;
+
+        #1;
+
+        if ((beat_count > 0) &&
+            (o_valid === 1'b1) &&
+            (o_data === expected)) begin
+            pass_count++;
+            $display("  PASS: Start beat encoded correctly");
+        end
+        else begin
+            fail_count++;
+            $display("  FAIL: Start encoding");
+            $display("        input data      = %h", i_data);
+            $display("        expected o_data = %h", expected);
+            $display("        actual o_data   = %h", o_data);
+            $display("        actual o_valid  = %b", o_valid);
+        end
+
+        @(negedge clk);
+        i_valid = 1'b0;
+        i_start = 1'b0;
+    endtask
+
+        task automatic test_data_encoding();
+        logic [DATA_W-1:0] test_data;
+        logic [BLOCK_W-1:0] expected;
+
+        $display("\nTEST: Data encoding");
+
+        test_data = 64'h0123456789ABCDEF;
+
+        expected = '0;
+        expected[1:0]  = SYNC_DATA;
+        expected[65:2] = test_data;
+
+        @(negedge clk);
+
+        i_data      = test_data;
+        i_ctrl      = 8'h00;
+        i_keep      = 8'hFF;
+        i_start     = 1'b0;
+        i_idle      = 1'b0;
+        i_terminate = 1'b0;
+        i_error     = 1'b0;
+        i_valid     = 1'b1;
+
+        #1;
+
+        if ((o_valid === 1'b1) &&
+            (o_data === expected)) begin
+            pass_count++;
+            $display("  PASS: Data beat encoded correctly");
+        end
+        else begin
+            fail_count++;
+            $display("  FAIL: Data encoding");
+            $display("        input data      = %h", test_data);
+            $display("        expected o_data = %h", expected);
+            $display("        actual o_data   = %h", o_data);
+            $display("        actual o_valid  = %b", o_valid);
+        end
+
+        @(negedge clk);
+        i_valid = 1'b0;
+    endtask
+
+        task automatic test_terminate_positions();
+        logic [DATA_W-1:0] test_data;
+        logic [BLOCK_W-1:0] expected;
+
+        $display("\nTEST: All Terminate positions");
+
+        for (int position = 0; position < 8; position++) begin
+            test_data = {8{XGMII_IDLE}};
+
+            for (int lane = 0; lane < position; lane++)
+                test_data[lane*8 +: 8] = 8'h10 + lane;
+
+            test_data[position*8 +: 8] = XGMII_TERM;
+
+            expected = '0;
+            expected[1:0] = SYNC_CTRL;
+
+            case (position)
+                0: expected[9:2] = BT_TERM_0;
+                1: expected[9:2] = BT_TERM_1;
+                2: expected[9:2] = BT_TERM_2;
+                3: expected[9:2] = BT_TERM_3;
+                4: expected[9:2] = BT_TERM_4;
+                5: expected[9:2] = BT_TERM_5;
+                6: expected[9:2] = BT_TERM_6;
+                7: expected[9:2] = BT_TERM_7;
+            endcase
+
+            for (int lane = 0; lane < position; lane++)
+                expected[10 + lane*8 +: 8] =
+                    test_data[lane*8 +: 8];
+
+            @(negedge clk);
+
+            i_data      = test_data;
+            i_ctrl      = 8'hFF << position;
+            i_keep      = (8'h01 << position) - 1'b1;
+            i_start     = 1'b0;
+            i_idle      = 1'b0;
+            i_terminate = 1'b1;
+            i_error     = 1'b0;
+            i_valid     = 1'b1;
+
+            #1;
+
+            if ((o_valid === 1'b1) &&
+                (o_data === expected)) begin
+                pass_count++;
+                $display(
+                    "  PASS: TERM_%0d encoded correctly",
+                    position
+                );
+            end
+            else begin
+                fail_count++;
+                $display(
+                    "  FAIL: TERM_%0d encoding",
+                    position
+                );
+                $display("        i_keep          = %h", i_keep);
+                $display("        input data      = %h", i_data);
+                $display("        expected o_data = %h", expected);
+                $display("        actual o_data   = %h", o_data);
+                $display("        actual o_valid  = %b", o_valid);
+            end
+
+            @(negedge clk);
+            i_valid     = 1'b0;
+            i_terminate = 1'b0;
+        end
+    endtask
+
+        task automatic test_full_frame_sequence();
+        payload_t payload;
+        xgmii_beat_t beats [0:255];
+        logic [BLOCK_W-1:0] expected;
+        int beat_count;
+
+        $display("\nTEST: Full frame sequence");
+
+        payload.len = 37;
+        for (int index = 0; index < payload.len; index++)
+            payload.bytes[index] = 8'h40 + index;
+
+        beat_count = build_xgmii_beats(payload, beats);
+
+        for (int beat_index = 0;
+             beat_index < beat_count;
+             beat_index++) begin
+
+            expected = '0;
+
+            if (beats[beat_index].start) begin
+                expected[1:0]   = SYNC_CTRL;
+                expected[9:2]   = BT_START;
+                expected[65:10] = beats[beat_index].data[63:8];
+            end
+            else if (beats[beat_index].terminate) begin
+                expected[1:0] = SYNC_CTRL;
+
+                case (beats[beat_index].keep)
+                    8'h00: expected[9:2] = BT_TERM_0;
+                    8'h01: expected[9:2] = BT_TERM_1;
+                    8'h03: expected[9:2] = BT_TERM_2;
+                    8'h07: expected[9:2] = BT_TERM_3;
+                    8'h0F: expected[9:2] = BT_TERM_4;
+                    8'h1F: expected[9:2] = BT_TERM_5;
+                    8'h3F: expected[9:2] = BT_TERM_6;
+                    8'h7F: expected[9:2] = BT_TERM_7;
+                    default: expected[9:2] = BT_CTRL;
+                endcase
+
+                for (int lane = 0; lane < 8; lane++) begin
+                    if (beats[beat_index].keep[lane])
+                        expected[10 + lane*8 +: 8] =
+                            beats[beat_index].data[lane*8 +: 8];
+                end
+            end
+            else if (beats[beat_index].ctrl == 8'h00) begin
+                expected[1:0]  = SYNC_DATA;
+                expected[65:2] = beats[beat_index].data;
+            end
+            else if (beats[beat_index].idle) begin
+                expected = idle_block();
+            end
+
+            @(negedge clk);
+
+            i_data      = beats[beat_index].data;
+            i_ctrl      = beats[beat_index].ctrl;
+            i_keep      = beats[beat_index].keep;
+            i_start     = beats[beat_index].start;
+            i_idle      = beats[beat_index].idle;
+            i_terminate = beats[beat_index].terminate;
+            i_error     = 1'b0;
+            i_valid     = 1'b1;
+
+            #1;
+
+            if ((o_valid === 1'b1) &&
+                (o_data === expected)) begin
+                pass_count++;
+                $display(
+                    "  PASS: Frame beat %0d encoded correctly",
+                    beat_index
+                );
+            end
+            else begin
+                fail_count++;
+                $display(
+                    "  FAIL: Frame beat %0d",
+                    beat_index
+                );
+                $display("        start            = %b",
+                         beats[beat_index].start);
+                $display("        terminate        = %b",
+                         beats[beat_index].terminate);
+                $display("        ctrl             = %h",
+                         beats[beat_index].ctrl);
+                $display("        keep             = %h",
+                         beats[beat_index].keep);
+                $display("        input data       = %h",
+                         beats[beat_index].data);
+                $display("        expected o_data  = %h",
+                         expected);
+                $display("        actual o_data    = %h",
+                         o_data);
+                $display("        actual o_valid   = %b",
+                         o_valid);
+            end
+
+            @(negedge clk);
+            i_valid     = 1'b0;
+            i_start     = 1'b0;
+            i_idle      = 1'b0;
+            i_terminate = 1'b0;
+        end
+
+        $display("  Full frame contained %0d beats", beat_count);
+    endtask
+
+        task automatic test_error_encoding();
+        logic [BLOCK_W-1:0] expected;
+
+        $display("\nTEST: Error encoding");
+
+        expected = '0;
+        expected[1:0]   = SYNC_CTRL;
+        expected[9:2]   = BT_CTRL;
+        expected[65:10] = {8{7'h1E}};
+
+        @(negedge clk);
+
+        i_data      = {8{XGMII_ERROR}};
+        i_ctrl      = 8'hFF;
+        i_keep      = 8'hFF;
+        i_start     = 1'b0;
+        i_idle      = 1'b0;
+        i_terminate = 1'b0;
+        i_error     = 1'b1;
+        i_valid     = 1'b1;
+
+        #1;
+
+        if ((o_valid === 1'b1) &&
+            (o_data === expected)) begin
+            pass_count++;
+            $display("  PASS: Error beat encoded correctly");
+        end
+        else begin
+            fail_count++;
+            $display("  FAIL: Error encoding");
+            $display("        expected o_data = %h", expected);
+            $display("        actual o_data   = %h", o_data);
+            $display("        actual o_valid  = %b", o_valid);
+        end
+
+        @(negedge clk);
+        i_valid = 1'b0;
+        i_error = 1'b0;
+    endtask
+
+
+
+
     // --------------------------------------------------------------------------
     // isolated test: you're simulating the MAC TX upstream (driving XGMII beats)
     // and simulating the scrambler downstream (checking the 66-bit encoded output).
@@ -111,6 +470,13 @@ module encoder_iso_tb;
         fail_count = 0;
 
         do_reset();
+
+        test_idle_encoding();
+        test_start_encoding();
+        test_data_encoding();
+        test_terminate_positions();
+        test_full_frame_sequence();
+        test_error_encoding();
 
         // implement tests here
 
